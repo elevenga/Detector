@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+defaults:
+  run:
+    working-directory: bastion-android
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -29,13 +33,3 @@ jobs:
       - name: Build
         env:
           VERSION_CODE: ${{ github.run_number }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-        run: |
-          gradle assembleRelease
-          cp app/build/outputs/apk/release/app-release.apk bastion-1.0.${{ github.run_number }}.apk
-
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: Bastion 1.0.${{ github.run_number }}
-          files: bastion-1.0.${{ github.run_number }}.apk

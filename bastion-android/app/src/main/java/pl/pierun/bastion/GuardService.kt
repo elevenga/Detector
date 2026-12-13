@@ -23,6 +23,7 @@ class GuardService : AccessibilityService() {
     private val safePkg = HashMap<String, Boolean>()
     private val claudePkg = HashMap<String, Boolean>()
     private var onClaude = false
+    private var editing = false
     private val handler = Handler(Looper.getMainLooper())
     private val monitored = HashMap<String, Boolean>()
     private var browsers = emptySet<String>()
@@ -103,14 +104,14 @@ class GuardService : AccessibilityService() {
             when {
                 domains.findInText(text) -> block(pkg, "strona z listy")
                 scorer.strongOnly(text) -> block(pkg, "treść (kanał z wyjątkiem)")
-                scorer.asmr(text) -> block(pkg, "ASMR")
+                !editing && scorer.asmr(text) -> block(pkg, "ASMR")
             }
             return
         }
         when {
             safePkg[pkg] != true && domains.findInText(text) -> block(pkg, "strona z listy")
             scorer.check(text) -> block(pkg, "treść")
-            scorer.asmr(text) -> block(pkg, "ASMR")
+            !editing && scorer.asmr(text) -> block(pkg, "ASMR")
         }
     }
 
@@ -141,6 +142,7 @@ class GuardService : AccessibilityService() {
 
     private fun collect(): String {
         onClaude = false
+        editing = false
         val root = rootInActiveWindow ?: return ""
         val sb = StringBuilder()
         val stack = ArrayDeque<AccessibilityNodeInfo>()
@@ -154,6 +156,7 @@ class GuardService : AccessibilityService() {
                 val id = node.viewIdResourceName ?: ""
                 if (URL_IDS.any { k -> id.contains(k) } && CLAUDE.containsMatchIn(it)) onClaude = true
             }
+            if (node.isEditable && node.isFocused) editing = true
             node.contentDescription?.let { sb.append(it).append('\n') }
             for (i in 0 until node.childCount) node.getChild(i)?.let { stack.add(it) }
         }

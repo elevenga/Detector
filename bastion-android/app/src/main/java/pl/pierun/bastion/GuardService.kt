@@ -25,6 +25,9 @@ class GuardService : AccessibilityService() {
     private val claudePkg = HashMap<String, Boolean>()
     private var onClaude = false
     private var editing = false
+    private var onShop = false
+    private var urlText = ""
+    private val shopPkg = HashMap<String, Boolean>()
     private lateinit var overlay: Overlay
     private var lastOverlay = 0L
     private var overlayShown = false
@@ -95,16 +98,18 @@ class GuardService : AccessibilityService() {
             if (now - lastScan < 1500) return
             lastScan = now
             val text = if (e.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) e.text.joinToString(" ") else collect()
-            if (scorer.strongOnly(text) || domains.findInText(text)) block(pkg, "treść (gra)")
+            if (scorer.strongOnly(text) || domains.findInText(text)) block(pkg, if (scorer.isShopApp(pkg)) "treść (sklep)" else "treść (gra)")
             return
         }
+        if (e.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED && pkg in browsers) return
         if (e.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED && safePkg[pkg] != true) {
             val typed = e.text.joinToString(" ")
-            if (scorer.check(typed) || domains.findInText(typed)) {
+            val bad = if (shopPkg[pkg] == true) scorer.strongOnly(typed) else scorer.check(typed)
+            if (bad || domains.findInText(typed)) {
                 block(pkg, "wpisany tekst")
                 return
             }
-            if (scorer.asmr(typed)) {
+            if (overlayPkg(pkg) && shopPkg[pkg] != true && scorer.asmr(typed)) {
                 block(pkg, "ASMR")
                 return
             }
@@ -118,20 +123,54 @@ class GuardService : AccessibilityService() {
         val text = collect()
         claudePkg[pkg] = onClaude
         if (onClaude) return
+        if (pkg in browsers) {
+            if (editing) {
+                hideOverlay()
+                return
+            }
+            val q = queryOf(urlText)
+            if (q != null && (scorer.check(q) || (!onShop && scorer.asmr(q)))) {
+                block(pkg, "wyszukiwanie")
+                return
+            }
+        }
+        shopPkg[pkg] = onShop
+        if (onShop) {
+            hideOverlay()
+            if (scorer.strongOnly(text) || domains.findInText(text)) block(pkg, "treść (sklep)")
+            return
+        }
         safePkg[pkg] = scorer.safeContext(text)
         if (pkg.startsWith("com.google.android.youtube") && channelOnScreen(text)) {
             when {
                 domains.findInText(text) -> block(pkg, "strona z listy")
                 scorer.strongOnly(text) -> block(pkg, "treść (kanał z wyjątkiem)")
-                !overlayPkg(pkg) && !editing && scorer.asmr(text) -> block(pkg, "ASMR")
             }
             return
         }
         when {
             safePkg[pkg] != true && domains.findInText(text) -> block(pkg, "strona z listy")
             scorer.check(text) -> block(pkg, "treść")
-            !overlayPkg(pkg) && !editing && scorer.asmr(text) -> block(pkg, "ASMR")
         }
+    }
+
+    private fun queryOf(url: String): String? {
+        val u = url.trim()
+        if (u.isEmpty()) return null
+        if (!u.contains('.') && !u.contains('/')) return u
+        val query = u.substringAfter('?', "")
+        if (query.isEmpty()) return null
+        for (part in query.split('&')) {
+            val k = part.substringBefore('=')
+            if (k in QUERY_KEYS) {
+                return try {
+                    java.net.URLDecoder.decode(part.substringAfter('=', ""), "UTF-8")
+                } catch (e: Exception) {
+                    part.substringAfter('=', "")
+                }
+            }
+        }
+        return null
     }
 
     private fun overlayPkg(pkg: String) = pkg in browsers || pkg.startsWith("com.google.android.youtube")
@@ -157,7 +196,8 @@ class GuardService : AccessibilityService() {
         var player: Rect? = null
         var reel = false
         var watchUrl = false
-        var claude = false
+        var skip = false
+        var typing = false
         val stack = ArrayDeque<AccessibilityNodeInfo>()
         stack.add(root)
         var n = 0
@@ -165,6 +205,7 @@ class GuardService : AccessibilityService() {
             val node = stack.removeLast()
             n++
             val id = node.viewIdResourceName ?: ""
+            if (node.isEditable && node.isFocused) typing = true
             if (id.contains("reel_player") || id.contains("reel_watch")) reel = true
             if (id.contains("watch_player") || id.contains("watch_while")) {
                 val r = Rect()
@@ -175,7 +216,7 @@ class GuardService : AccessibilityService() {
             if (!t.isNullOrBlank()) {
                 val isUrl = URL_IDS.any { id.contains(it) }
                 if (isUrl) {
-                    if (CLAUDE.containsMatchIn(t)) claude = true
+                    if (CLAUDE.containsMatchIn(t) || scorer.isShopUrl(t)) skip = true
                     if (WATCH_URL.containsMatchIn(t)) watchUrl = true
                 }
                 val r = Rect()
@@ -187,7 +228,7 @@ class GuardService : AccessibilityService() {
             }
             for (i in 0 until node.childCount) node.getChild(i)?.let { stack.add(it) }
         }
-        if (claude) {
+        if (skip || (typing && pkg in browsers)) {
             hideOverlay()
             return false
         }
@@ -226,6 +267,7 @@ class GuardService : AccessibilityService() {
     }
 
     private fun isExempt(pkg: String): Boolean {
+        if (scorer.isShopApp(pkg)) return true
         val at = exemptAt.getOrPut(pkg) { exempt.activeAt(pkg, browsers) ?: Long.MAX_VALUE }
         return System.currentTimeMillis() >= at
     }
@@ -242,6 +284,8 @@ class GuardService : AccessibilityService() {
 
     private fun collect(): String {
         onClaude = false
+        onShop = false
+        urlText = ""
         editing = false
         val root = rootInActiveWindow ?: return ""
         val sb = StringBuilder()
@@ -254,7 +298,11 @@ class GuardService : AccessibilityService() {
             node.text?.let {
                 sb.append(it).append('\n')
                 val id = node.viewIdResourceName ?: ""
-                if (URL_IDS.any { k -> id.contains(k) } && CLAUDE.containsMatchIn(it)) onClaude = true
+                if (URL_IDS.any { k -> id.contains(k) }) {
+                    if (urlText.isEmpty()) urlText = it.toString()
+                    if (CLAUDE.containsMatchIn(it)) onClaude = true
+                    if (scorer.isShopUrl(it)) onShop = true
+                }
             }
             if (node.isEditable && node.isFocused) editing = true
             node.contentDescription?.let { sb.append(it).append('\n') }
@@ -290,6 +338,7 @@ class GuardService : AccessibilityService() {
     companion object {
         val CLAUDE = Regex("^(https?://)?([a-z0-9-]+\\.)*(claude\\.ai|claude\\.com|anthropic\\.com)(/|$)", RegexOption.IGNORE_CASE)
         val WATCH_URL = Regex("(youtube\\.com/(watch|shorts/)|youtu\\.be/)", RegexOption.IGNORE_CASE)
+        val QUERY_KEYS = setOf("q", "query", "search_query", "p", "text", "k", "s", "search")
         val URL_IDS = listOf("url", "location", "address", "omnibox")
         val PROTECTED = setOf(
             "com.android.settings",

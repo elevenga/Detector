@@ -185,7 +185,7 @@ class MainActivity : Activity() {
 
         box.addView(space())
         box.addView(label("Wyjątki dla kanałów YouTube", 20f, "#5FD38D"))
-        box.addView(label("Wpisz nazwę kanału tak, jak wyświetla się pod filmem. Wyjątek działa po 24 h. Nadal blokowane są ASMR, tytuły o ubraniach i nagości oraz mocne słowa.", 14f, "#8A939D"))
+        box.addView(label("Wpisz nazwę kanału tak, jak wyświetla się pod filmem. Wyjątek działa po 24 h. Nadal blokowane jest ASMR, tytuły o ubraniach i nagości oraz mocne słowa.", 14f, "#8A939D"))
         channels.entries().forEach { ch ->
             val status = if (ch.activeAt <= now) "aktywny" else "za ${(ch.activeAt - now + 3_599_999) / 3_600_000} h"
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }

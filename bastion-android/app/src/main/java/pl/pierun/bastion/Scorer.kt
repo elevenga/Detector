@@ -13,6 +13,8 @@ class Scorer(json: String) {
     private val asmrActions = mutableListOf<Regex>()
     private val asmrContext = mutableListOf<Regex>()
     private val safe = mutableListOf<Regex>()
+    private val shopDomains = mutableListOf<String>()
+    private val shopApps = mutableListOf<String>()
     private val asmrRx = compile("asmr")
     private val asmrFull: Boolean
 
@@ -27,11 +29,15 @@ class Scorer(json: String) {
         if (aw != null) for (i in 0 until aw.length()) actions.add(compile(aw.getString(i)))
         val at = o.optJSONArray("asmr_triggers")
         if (at != null) for (i in 0 until at.length()) asmrTriggers.add(compile(at.getString(i)))
-        asmrFull = o.optBoolean("asmr_full", false)
+        asmrFull = true
         val tt = o.optJSONArray("title_triggers")
         if (tt != null) for (i in 0 until tt.length()) titleTriggers.add(compile(tt.getString(i)))
         val ac = o.optJSONArray("asmr_actions")
         if (ac != null) for (i in 0 until ac.length()) asmrActions.add(compile(ac.getString(i)))
+        val sd = o.optJSONArray("shop_domains")
+        if (sd != null) for (i in 0 until sd.length()) shopDomains.add(sd.getString(i).lowercase())
+        val sa = o.optJSONArray("shop_apps")
+        if (sa != null) for (i in 0 until sa.length()) shopApps.add(sa.getString(i))
         val sf = o.optJSONArray("context_safe")
         if (sf != null) for (i in 0 until sf.length()) safe.add(compile(sf.getString(i)))
         val cx = o.optJSONArray("asmr_context")
@@ -84,6 +90,13 @@ class Scorer(json: String) {
         if (!asmrRx.containsMatchIn(n)) return false
         if (asmrFull || asmrTriggers.any { it.containsMatchIn(n) }) return true
         return asmrActions.any { it.containsMatchIn(n) } && asmrContext.any { it.containsMatchIn(n) }
+    }
+
+    fun isShopApp(pkg: String): Boolean = shopApps.any { pkg.startsWith(it) }
+
+    fun isShopUrl(text: CharSequence): Boolean {
+        val host = text.toString().trim().lowercase().substringAfter("://").substringBefore("/").substringBefore("?").substringBefore(":")
+        return host.isNotEmpty() && shopDomains.any { host == it || host.endsWith(".$it") }
     }
 
     fun safeContext(text: String): Boolean {

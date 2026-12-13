@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Bastion</string>
+    <string name="a11y_desc">Bastion czyta tekst na ekranie wybranych aplikacji, żeby blokować niechciane treści. Nic nie jest wysyłane do internetu.</string>
+</resources>

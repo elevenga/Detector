@@ -25,6 +25,12 @@
             android:launchMode="singleTask"
             android:taskAffinity="pl.pierun.bastion.block" />
 
+        <activity
+            android:name=".WaitActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask" />
+
         <service
             android:name=".GuardService"
             android:exported="true"

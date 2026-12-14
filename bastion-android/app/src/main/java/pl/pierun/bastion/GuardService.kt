@@ -19,6 +19,13 @@ class GuardService : AccessibilityService() {
     private lateinit var stats: Stats
     private lateinit var exempt: Exempt
     private lateinit var channels: Channels
+    private lateinit var passes: Passes
+    private lateinit var usage: Usage
+    private lateinit var blockList: BlockList
+    private val reelsPkg = HashMap<String, Boolean>()
+    private var onReels = false
+    private var lastReelTick = 0L
+    private var lastReelPkg = ""
     private var activeChannels = emptyList<String>()
     private val exemptAt = HashMap<String, Long>()
     private val safePkg = HashMap<String, Boolean>()
@@ -32,7 +39,7 @@ class GuardService : AccessibilityService() {
     private var lastOverlay = 0L
     private var overlayShown = false
 
-    private class Item(val node: Rect, val cover: Rect, val flagged: Boolean, val text: String, val url: Boolean)
+    private class Item(val node: Rect, val cover: Rect, val flagged: Boolean, val text: String, val url: Boolean, val hard: Boolean, val clickable: Boolean)
     private val handler = Handler(Looper.getMainLooper())
     private val monitored = HashMap<String, Boolean>()
     private var browsers = emptySet<String>()
@@ -43,6 +50,7 @@ class GuardService : AccessibilityService() {
     private val ticker = object : Runnable {
         override fun run() {
             lock.tick()
+            blockList.reload()
             exemptAt.clear()
             activeChannels = channels.activeKeys()
             monitored.clear()
@@ -56,6 +64,9 @@ class GuardService : AccessibilityService() {
         exempt = Exempt(this)
         channels = Channels(this)
         activeChannels = channels.activeKeys()
+        passes = Passes(this)
+        usage = Usage(this)
+        blockList = BlockList(this)
         overlay = Overlay(this)
         scorer = Scorer(assets.open("keywords.json").bufferedReader().readText())
         domains = DomainList(assets.open("domains.txt"))
@@ -74,6 +85,8 @@ class GuardService : AccessibilityService() {
         }
         val pkg = e.packageName?.toString() ?: return
         if (pkg == packageName) return
+        scorer.relaxed = passes.active()
+        if (trackReels(pkg)) return
         if (pkg.startsWith("com.anthropic.") || !overlayPkg(pkg)) {
             if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) hideOverlay()
             if (pkg.startsWith("com.anthropic.")) return
@@ -121,6 +134,7 @@ class GuardService : AccessibilityService() {
         if (now - lastScan < 1000) return
         lastScan = now
         val text = collect()
+        if (!pkg.startsWith("com.google.android.youtube")) reelsPkg[pkg] = onReels
         claudePkg[pkg] = onClaude
         if (onClaude) return
         if (pkg in browsers) {
@@ -149,6 +163,7 @@ class GuardService : AccessibilityService() {
             return
         }
         when {
+            !overlayPkg(pkg) && (scorer.onlyFans(text) || blockList.match(text)) -> block(pkg, "OnlyFans / zablokowany kanał")
             safePkg[pkg] != true && domains.findInText(text) -> block(pkg, "strona z listy")
             scorer.check(text) -> block(pkg, "treść")
         }
@@ -173,20 +188,38 @@ class GuardService : AccessibilityService() {
         return null
     }
 
-    private fun overlayPkg(pkg: String) = pkg in browsers || pkg.startsWith("com.google.android.youtube")
+    private fun trackReels(pkg: String): Boolean {
+        val now = SystemClock.uptimeMillis()
+        val inReels = SHORT_APPS.any { pkg.startsWith(it) } || reelsPkg[pkg] == true
+        if (!inReels) {
+            if (pkg != lastReelPkg) lastReelTick = 0
+            return false
+        }
+        if (lastReelTick > 0 && pkg == lastReelPkg && now - lastReelTick < 5000) usage.add(now - lastReelTick)
+        lastReelTick = now
+        lastReelPkg = pkg
+        if (usage.exceeded() && now - lastBlock > 2000) {
+            reelsPkg[pkg] = false
+            block(pkg, "limit rolek", "Limit rolek (60 minut na dobę) został wykorzystany. Minuty wracają stopniowo, 24 h po obejrzeniu.")
+            return true
+        }
+        return false
+    }
+
+    private fun overlayPkg(pkg: String) = pkg in browsers || pkg.startsWith("com.google.android.youtube") || pkg.startsWith("tv.twitch")
 
     private fun hideOverlay() {
         if (overlayShown && ::overlay.isInitialized) overlay.hide()
         overlayShown = false
     }
 
-    private fun clickableParent(n: AccessibilityNodeInfo): AccessibilityNodeInfo {
+    private fun clickableParent(n: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         var cur: AccessibilityNodeInfo = n
         for (i in 0 until 6) {
             if (cur.isClickable) return cur
-            cur = cur.parent ?: return n
+            cur = cur.parent ?: return null
         }
-        return n
+        return null
     }
 
     private fun updateOverlay(pkg: String): Boolean {
@@ -221,13 +254,17 @@ class GuardService : AccessibilityService() {
                 }
                 val r = Rect()
                 node.getBoundsInScreen(r)
-                val flagged = !isUrl && scorer.asmr(t.take(200))
+                val short = t.take(300)
+                val hard = !isUrl && (scorer.onlyFans(short) || blockList.match(short))
+                val flagged = hard || (!isUrl && (scorer.asmr(short.take(200)) || scorer.twitch(short)))
                 val cover = Rect()
-                if (flagged) clickableParent(node).getBoundsInScreen(cover)
-                if (!r.isEmpty) items.add(Item(r, cover, flagged, t, isUrl))
+                val parent = if (flagged) clickableParent(node) else null
+                if (flagged) (parent ?: node).getBoundsInScreen(cover)
+                if (!r.isEmpty) items.add(Item(r, cover, flagged, t, isUrl, hard, parent != null))
             }
             for (i in 0 until node.childCount) node.getChild(i)?.let { stack.add(it) }
         }
+        if (pkg.startsWith("com.google.android.youtube")) reelsPkg[pkg] = reel
         if (skip || (typing && pkg in browsers)) {
             hideOverlay()
             return false
@@ -240,6 +277,11 @@ class GuardService : AccessibilityService() {
             watchUrl -> items.filter { !it.url && it.node.top > screenH * 0.15 && it.text.trim().length >= 10 }
                 .minByOrNull { it.node.top }
             else -> null
+        }
+        if (flagged.any { it.hard && !it.clickable }) {
+            hideOverlay()
+            block(pkg, "OnlyFans / zablokowany kanał")
+            return true
         }
         if ((reel && pkg.startsWith("com.google.android.youtube") && flagged.isNotEmpty()) || current?.flagged == true) {
             hideOverlay()
@@ -284,6 +326,7 @@ class GuardService : AccessibilityService() {
 
     private fun collect(): String {
         onClaude = false
+        onReels = false
         onShop = false
         urlText = ""
         editing = false
@@ -305,19 +348,22 @@ class GuardService : AccessibilityService() {
                 }
             }
             if (node.isEditable && node.isFocused) editing = true
+            val vid = node.viewIdResourceName ?: ""
+            if (REEL_IDS.any { vid.contains(it) }) onReels = true
             node.contentDescription?.let { sb.append(it).append('\n') }
             for (i in 0 until node.childCount) node.getChild(i)?.let { stack.add(it) }
         }
         return sb.toString()
     }
 
-    private fun block(pkg: String, kind: String) {
+    private fun block(pkg: String, kind: String, msg: String? = null) {
         hideOverlay()
         lastBlock = SystemClock.uptimeMillis()
         performGlobalAction(GLOBAL_ACTION_BACK)
         startActivity(
             Intent(this, BlockActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                .apply { if (msg != null) putExtra("msg", msg) }
         )
         val label = try {
             packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
@@ -338,6 +384,8 @@ class GuardService : AccessibilityService() {
     companion object {
         val CLAUDE = Regex("^(https?://)?([a-z0-9-]+\\.)*(claude\\.ai|claude\\.com|anthropic\\.com)(/|$)", RegexOption.IGNORE_CASE)
         val WATCH_URL = Regex("(youtube\\.com/(watch|shorts/)|youtu\\.be/)", RegexOption.IGNORE_CASE)
+        val SHORT_APPS = listOf("com.zhiliaoapp.musically", "com.ss.android.ugc", "video.like", "com.kwai", "com.triller", "in.mohalla")
+        val REEL_IDS = listOf("clips_viewer", "clips_tab", "reel_player", "reel_watch")
         val QUERY_KEYS = setOf("q", "query", "search_query", "p", "text", "k", "s", "search")
         val URL_IDS = listOf("url", "location", "address", "omnibox")
         val PROTECTED = setOf(

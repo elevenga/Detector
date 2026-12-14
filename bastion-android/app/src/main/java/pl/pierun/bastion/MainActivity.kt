@@ -24,6 +24,7 @@ class MainActivity : Activity() {
     private lateinit var stats: Stats
     private lateinit var exempt: Exempt
     private lateinit var channels: Channels
+    private lateinit var passes: Passes
     private lateinit var box: LinearLayout
     private val handler = Handler(Looper.getMainLooper())
     private val refresher = object : Runnable {
@@ -39,6 +40,7 @@ class MainActivity : Activity() {
         stats = Stats(this)
         exempt = Exempt(this)
         channels = Channels(this)
+        passes = Passes(this)
         box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(40, 60, 40, 60)
@@ -146,13 +148,75 @@ class MainActivity : Activity() {
                     !a11yOn() -> Toast.makeText(this, "Najpierw włącz usługę ułatwień dostępu", Toast.LENGTH_LONG).show()
                     !adminOn() -> Toast.makeText(this, "Najpierw włącz administratora urządzenia", Toast.LENGTH_LONG).show()
                     d < Lock.MIN_DAYS -> Toast.makeText(this, "Minimum ${Lock.MIN_DAYS} dni", Toast.LENGTH_SHORT).show()
-                    else -> { lock.lock(d); render() }
+                    else -> { lock.lock(d); passes.start(); render() }
                 }
             })
         }
         box.addView(space())
+        box.addView(label("Przepustki", 20f, "#5FD38D"))
+        box.addView(label("Porno jest zablokowane zawsze. Przepustka otwiera na 30 minut lżejsze kategorie: ASMR, soft porno i ryzykowny Twitch. Włącza się po 5 minutach odczekania, a limit przepustek z czasem spada do zera.", 14f, "#8A939D"))
+        if (lock.locked) {
+            val ps = passes.state()
+            val fmtT = java.text.SimpleDateFormat("dd.MM HH:mm", java.util.Locale("pl"))
+            val t = System.currentTimeMillis()
+            when {
+                ps.phase == null -> box.addView(label("Przepustki zakończone – wszystko zablokowane na stałe."))
+                t < ps.activeUntil -> box.addView(label("Przepustka aktywna do ${fmtT.format(java.util.Date(ps.activeUntil))}", 16f, "#E0A95F"))
+                ps.pendingAt > 0 -> {
+                    val sLeft = maxOf(Passes.WAIT - passes.waited(), 0) / 1000
+                    box.addView(label("Odliczanie wstrzymane – zostało ${sLeft / 60}:${String.format("%02d", sLeft % 60)}. Czas płynie tylko wtedy, gdy ekran licznika jest otwarty."))
+                    box.addView(button("Wróć do licznika") { startActivity(Intent(this, WaitActivity::class.java)) })
+                    box.addView(button("Rezygnuję (przepustka nie przepada)") {
+                        passes.cancel()
+                        stats.add("Bastion", "rezygnacja z przepustki")
+                        render()
+                    })
+                }
+                else -> {
+                    val renewText = if (ps.left < ps.phase.allowed) " Najbliższa przepustka odnowi się ${fmtT.format(java.util.Date(ps.nextPeriod))}." else ""
+                    box.addView(label("Obecny limit: ${ps.phase.label} (liczony w ruchomym oknie czasu). Dostępne przepustki: ${ps.left}.$renewText"))
+                    if (ps.left > 0) box.addView(button("Poproś o przepustkę") {
+                        if (passes.request()) {
+                            stats.add("Bastion", "prośba o przepustkę")
+                            startActivity(Intent(this, WaitActivity::class.java))
+                        }
+                        render()
+                    })
+                }
+            }
+        } else {
+            box.addView(label("Przepustki działają tylko przy włączonej blokadzie. Harmonogram liczony jest od jej włączenia."))
+        }
+
+        box.addView(space())
+        box.addView(label("Zablokowane kanały i profile", 20f, "#5FD38D"))
+        box.addView(label("Nazwy z tej listy są zakrywane w wynikach i blokowane po otwarciu. Profile z dopiskami typu OnlyFans, Fansly czy 🔞 są blokowane automatycznie. Dodanie działa od razu, a usunięcie jest możliwe tylko przy wyłączonej blokadzie.", 14f, "#8A939D"))
+        val bl = BlockList(this)
+        bl.names().forEach { name ->
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(label(name, 15f).apply {
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            if (!lock.locked) row.addView(button("Usuń") { bl.remove(name); render() })
+            box.addView(row)
+        }
+        val blField = field("Nazwa kanału lub profilu", false)
+        box.addView(blField)
+        box.addView(button("Zablokuj") {
+            bl.add(blField.text.toString())
+            render()
+        })
+
+        box.addView(space())
+        box.addView(label("Rolki", 20f, "#5FD38D"))
+        val usage = Usage(this)
+        val reelsMin = usage.today() / 60_000
+        val reelsInfo = if (usage.exceeded()) " Limit wykorzystany – minuty zaczną wracać od ${java.text.SimpleDateFormat("dd.MM HH:mm", java.util.Locale("pl")).format(java.util.Date(usage.nextFree()))}." else ""
+        box.addView(label("W ostatnich 24 h: $reelsMin z ${Usage.LIMIT / 60_000} min (TikTok, Shorts, rolki na Instagramie). Każda minuta wraca dobę po obejrzeniu.$reelsInfo", 15f))
+
+        box.addView(space())
         box.addView(label("Wyjątki dla gier", 20f, "#5FD38D"))
-        box.addView(label("W grach z wyjątkiem sprawdzane są tylko mocne słowa. Nowy wyjątek działa po 24 h.", 14f, "#8A939D"))
+        box.addView(label("W grach z wyjątkiem sprawdzane są tylko mocne słowa. Nowy wyjątek zaczyna działać po 24 h.", 14f, "#8A939D"))
         val now = System.currentTimeMillis()
         exempt.entries().forEach { en ->
             val status = when {
@@ -185,7 +249,7 @@ class MainActivity : Activity() {
 
         box.addView(space())
         box.addView(label("Wyjątki dla kanałów YouTube", 20f, "#5FD38D"))
-        box.addView(label("Wpisz nazwę kanału tak, jak wyświetla się pod filmem. Wyjątek działa po 24 h. Nadal blokowane jest ASMR, tytuły o ubraniach i nagości oraz mocne słowa.", 14f, "#8A939D"))
+        box.addView(label("Wpisz nazwę kanału dokładnie tak, jak wyświetla się pod filmem. Wyjątek zaczyna działać po 24 h. ASMR, soft porno i mocne słowa nadal są blokowane.", 14f, "#8A939D"))
         channels.entries().forEach { ch ->
             val status = if (ch.activeAt <= now) "aktywny" else "za ${(ch.activeAt - now + 3_599_999) / 3_600_000} h"
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }

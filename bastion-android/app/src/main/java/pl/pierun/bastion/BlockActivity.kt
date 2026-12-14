@@ -25,7 +25,7 @@ class BlockActivity : Activity() {
             gravity = Gravity.CENTER
         })
         box.addView(TextView(this).apply {
-            text = "Ta treść została zatrzymana."
+            text = intent.getStringExtra("msg") ?: "Ta treść została zatrzymana."
             textSize = 17f
             setTextColor(Color.parseColor("#D8DDE3"))
             gravity = Gravity.CENTER

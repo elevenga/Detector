@@ -14,6 +14,12 @@ class Scorer(json: String) {
     private val asmrContext = mutableListOf<Regex>()
     private val safe = mutableListOf<Regex>()
     private val shopDomains = mutableListOf<String>()
+    private val sites = mutableListOf<Regex>()
+    private val twitchRisky = mutableListOf<Regex>()
+    private val twitchCategories = mutableListOf<Regex>()
+    private val twitchViewers = mutableListOf<Regex>()
+    private val ofSignals = mutableListOf<Regex>()
+    var relaxed = false
     private val shopApps = mutableListOf<String>()
     private val asmrRx = compile("asmr")
     private val asmrFull: Boolean
@@ -34,6 +40,14 @@ class Scorer(json: String) {
         if (tt != null) for (i in 0 until tt.length()) titleTriggers.add(compile(tt.getString(i)))
         val ac = o.optJSONArray("asmr_actions")
         if (ac != null) for (i in 0 until ac.length()) asmrActions.add(compile(ac.getString(i)))
+        for ((key, list) in listOf("twitch_categories" to twitchCategories, "twitch_viewers" to twitchViewers, "of_signals" to ofSignals)) {
+            val a = o.optJSONArray(key) ?: continue
+            for (i in 0 until a.length()) list.add(compile(a.getString(i)))
+        }
+        val tw = o.optJSONArray("twitch_risky")
+        if (tw != null) for (i in 0 until tw.length()) twitchRisky.add(compile(tw.getString(i)))
+        val st = o.optJSONArray("sites")
+        if (st != null) for (i in 0 until st.length()) sites.add(compileSite(st.getString(i)))
         val sd = o.optJSONArray("shop_domains")
         if (sd != null) for (i in 0 until sd.length()) shopDomains.add(sd.getString(i).lowercase())
         val sa = o.optJSONArray("shop_apps")
@@ -65,8 +79,27 @@ class Scorer(json: String) {
         return intArrayOf(total, distinct, strong, neg)
     }
 
+    fun twitch(text: String): Boolean {
+        if (relaxed) return false
+        val n = normalize(text)
+        if (twitchRisky.any { it.containsMatchIn(n) }) return true
+        return twitchViewers.any { it.containsMatchIn(n) } && twitchCategories.any { it.containsMatchIn(n) }
+    }
+
+    fun onlyFans(text: String): Boolean {
+        if (text.contains("\uD83D\uDD1E")) return true
+        val n = normalize(text)
+        return ofSignals.any { it.containsMatchIn(n) }
+    }
+
+    fun site(text: String): Boolean {
+        val n = normalize(text)
+        return sites.any { it.containsMatchIn(n) }
+    }
+
     fun check(text: String): Boolean {
         if (text.isBlank()) return false
+        if (site(text) && !(text.trim().length > 200 && safeContext(text))) return true
         if (text.trim().length <= 200) {
             for (leet in listOf(false, true)) {
                 val s = score(text, leet)
@@ -80,6 +113,7 @@ class Scorer(json: String) {
     }
 
     fun strongOnly(text: String): Boolean {
+        if (site(text)) return true
         val t = normalize(text)
         val strong = terms.count { it.w >= 4 && it.rx.containsMatchIn(t) }
         val neg = terms.any { it.w < 0 && it.rx.containsMatchIn(t) }
@@ -105,7 +139,7 @@ class Scorer(json: String) {
     }
 
     fun asmr(text: String): Boolean {
-        if (text.isBlank()) return false
+        if (relaxed || text.isBlank()) return false
         if (text.trim().length > 200 && safeContext(text)) return false
         val hits = text.lines().count { line ->
             val n = normalize(line)
@@ -131,6 +165,11 @@ class Scorer(json: String) {
             }
             return " " + nonAlnum.replace(sb, " ") + " "
         }
+
+        private const val TLDS = "com|net|org|tv|xxx|pl|to|cc|su|io|me|co|de|fr|uk|ru|cz|nl|es|it|jp|us|eu|party|club|site|ws|is|ph|info|biz|vip|life|world|art|sex|porn|adult|love|gg|xyz|one|live|fun|top|red|cam|tube|video|online"
+
+        fun compileSite(name: String): Regex =
+            Regex("(?<![a-z0-9])" + Regex.escape(normalize(name).trim()) + " (?:" + TLDS + ")(?![a-z0-9])")
 
         fun compile(term: String): Regex {
             val prefix = term.endsWith("*")

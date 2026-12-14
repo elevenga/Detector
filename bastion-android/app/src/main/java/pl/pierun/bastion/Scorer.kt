@@ -20,7 +20,9 @@ class Scorer(json: String) {
     private val twitchViewers = mutableListOf<Regex>()
     private val ofSignals = mutableListOf<Regex>()
     var relaxed = false
-    var level = 0
+    var titlesLevel = 0
+    var streamsLevel = 0
+    var mildLevel = 0
     private val titleBroad = mutableListOf<Regex>()
     private val twitchCore = mutableListOf<Regex>()
     private val broadPatterns by lazy { titleBroad.map { it.pattern }.toSet() }
@@ -85,9 +87,9 @@ class Scorer(json: String) {
     }
 
     fun twitch(text: String): Boolean {
-        if (relaxed || level >= 4) return false
+        if (relaxed || streamsLevel >= 2) return false
         val n = normalize(text)
-        if (level >= 1) return twitchCore.any { it.containsMatchIn(n) }
+        if (streamsLevel >= 1) return twitchCore.any { it.containsMatchIn(n) }
         if (twitchRisky.any { it.containsMatchIn(n) }) return true
         return twitchViewers.any { it.containsMatchIn(n) } && twitchCategories.any { it.containsMatchIn(n) }
     }
@@ -127,14 +129,35 @@ class Scorer(json: String) {
     }
 
     private fun titleHit(n: String): Boolean {
-        if (level >= 2) return false
-        return titleTriggers.any { (level == 0 || it.pattern !in broadPatterns) && it.containsMatchIn(n) }
+        if (titlesLevel >= 2) return false
+        return titleTriggers.any { (titlesLevel == 0 || it.pattern !in broadPatterns) && it.containsMatchIn(n) }
     }
 
     private fun asmrLine(n: String): Boolean {
-        if (level >= 4 || !asmrRx.containsMatchIn(n)) return false
-        if ((asmrFull && level < 3) || asmrTriggers.any { it.containsMatchIn(n) }) return true
+        if (!asmrRx.containsMatchIn(n)) return false
+        if ((asmrFull && mildLevel == 0) || asmrTriggers.any { it.containsMatchIn(n) }) return true
         return asmrActions.any { it.containsMatchIn(n) } && asmrContext.any { it.containsMatchIn(n) }
+    }
+
+    fun explain(kind: String, text: String): Pair<String?, Double> {
+        val n = normalize(text)
+        if (kind == "limit rolek") return "reels" to 0.5
+        if (!kind.startsWith("ASMR")) return null to 0.0
+        if (asmrRx.containsMatchIn(n)) {
+            if (asmrTriggers.any { it.containsMatchIn(n) }) return "mild" to 1.0
+            if (asmrActions.any { it.containsMatchIn(n) } && asmrContext.any { it.containsMatchIn(n) }) return "mild" to 0.5
+            return "mild" to 0.25
+        }
+        val hits = titleTriggers.filter { it.containsMatchIn(n) }
+        if (hits.isEmpty()) {
+            if (twitchCore.any { it.containsMatchIn(n) }) return "streams" to 1.0
+            val tw = twitchRisky.count { it.containsMatchIn(n) }
+            if (tw > 0) return "streams" to (if (tw >= 2) 1.0 else 0.5)
+            if (twitchViewers.any { it.containsMatchIn(n) } && twitchCategories.any { it.containsMatchIn(n) }) return "streams" to 0.25
+            return "titles" to 0.5
+        }
+        if (hits.size >= 2) return "titles" to 1.0
+        return "titles" to (if (hits[0].pattern in broadPatterns) 0.25 else 0.5)
     }
 
     fun isShopApp(pkg: String): Boolean = shopApps.any { pkg.startsWith(it) }

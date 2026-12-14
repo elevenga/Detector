@@ -46,6 +46,9 @@ class GuardService : AccessibilityService() {
     private val monitored = HashMap<String, Boolean>()
     private var browsers = emptySet<String>()
     private var lastScan = 0L
+    private var lastText = ""
+    private var fgPkg = ""
+    private var lastCovered = 0L
     private var lastBlock = 0L
     private var ready = false
 
@@ -54,7 +57,8 @@ class GuardService : AccessibilityService() {
             lock.tick()
             blockList.reload()
             relax.update()
-            scorer.level = relax.level
+            applyLevels()
+            trackUsage()
             exemptAt.clear()
             activeChannels = channels.activeKeys()
             monitored.clear()
@@ -78,7 +82,7 @@ class GuardService : AccessibilityService() {
         rewards = Rewards(this)
         overlay = Overlay(this)
         scorer = Scorer(assets.open("keywords.json").bufferedReader().readText())
-        scorer.level = relax.level
+        applyLevels()
         domains = DomainList(assets.open("domains.txt"))
         browsers = packageManager.queryIntentActivities(
             Intent(Intent.ACTION_VIEW, Uri.parse("http://example.com")), PackageManager.MATCH_ALL
@@ -95,6 +99,7 @@ class GuardService : AccessibilityService() {
         }
         val pkg = e.packageName?.toString() ?: return
         if (pkg == packageName) return
+        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) fgPkg = pkg
         scorer.relaxed = passes.active()
         if (trackReels(pkg)) return
         if (pkg.startsWith("com.anthropic.") || !overlayPkg(pkg)) {
@@ -116,6 +121,8 @@ class GuardService : AccessibilityService() {
             return
         }
         if (!isMonitored(pkg)) return
+        val active = try { rootInActiveWindow?.packageName?.toString() } catch (ex: Exception) { null }
+        if (active != null && active.startsWith("com.anthropic.")) return
         if (claudePkg[pkg] == true && e.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) return
         if (isExempt(pkg)) {
             if (now - lastScan < 1500) return
@@ -133,7 +140,7 @@ class GuardService : AccessibilityService() {
                 return
             }
             if (overlayPkg(pkg) && shopPkg[pkg] != true && scorer.asmr(typed)) {
-                block(pkg, "ASMR (wyszukiwanie)")
+                block(pkg, "ASMR (wyszukiwanie)", text = typed)
                 return
             }
         }
@@ -144,6 +151,10 @@ class GuardService : AccessibilityService() {
         if (now - lastScan < 1000) return
         lastScan = now
         val text = collect()
+        if (pkg == "com.discord" && "Treść z blokady (Bastion)" in text && System.currentTimeMillis() - lastCovered > 600_000) {
+            lastCovered = System.currentTimeMillis()
+            stats.add("Discord", "Discord (zakryte)")
+        }
         if (!pkg.startsWith("com.google.android.youtube")) reelsPkg[pkg] = onReels
         claudePkg[pkg] = onClaude
         if (onClaude) return
@@ -158,7 +169,7 @@ class GuardService : AccessibilityService() {
                 return
             }
             if (q != null && !onShop && scorer.asmr(q)) {
-                block(pkg, "ASMR (wyszukiwanie)")
+                block(pkg, "ASMR (wyszukiwanie)", text = q)
                 return
             }
         }
@@ -204,7 +215,8 @@ class GuardService : AccessibilityService() {
     }
 
     private fun trackReels(pkg: String): Boolean {
-        if (relax.level >= 5) return false
+        val reelsLevel = relax.level("reels")
+        if (reelsLevel >= 2) return false
         val now = SystemClock.uptimeMillis()
         val inReels = SHORT_APPS.any { pkg.startsWith(it) } || reelsPkg[pkg] == true
         if (!inReels) {
@@ -214,9 +226,9 @@ class GuardService : AccessibilityService() {
         if (lastReelTick > 0 && pkg == lastReelPkg && now - lastReelTick < 5000) usage.add(now - lastReelTick)
         lastReelTick = now
         lastReelPkg = pkg
-        if (usage.exceeded() && now - lastBlock > 2000) {
+        if (usage.today() >= Usage.LIMIT * (reelsLevel + 1) && now - lastBlock > 2000) {
             reelsPkg[pkg] = false
-            block(pkg, "limit rolek", "Limit rolek (60 minut na dobę) został wykorzystany. Minuty wracają stopniowo, 24 h po obejrzeniu.")
+            block(pkg, "limit rolek", "Limit rolek na dobę został wykorzystany. Minuty wracają stopniowo, 24 h po obejrzeniu.")
             return true
         }
         return false
@@ -302,7 +314,7 @@ class GuardService : AccessibilityService() {
         }
         if ((reel && pkg.startsWith("com.google.android.youtube") && flagged.isNotEmpty()) || current?.flagged == true) {
             hideOverlay()
-            block(pkg, "ASMR (otwarty film)")
+            block(pkg, "ASMR (otwarty film)", text = current?.text ?: flagged.firstOrNull()?.text ?: "")
             return true
         }
         val rects = flagged.map { it.cover }.filter { !it.isEmpty && it.bottom > 0 && it.top < screenH }.distinct().take(12)
@@ -370,10 +382,37 @@ class GuardService : AccessibilityService() {
             node.contentDescription?.let { sb.append(it).append('\n') }
             for (i in 0 until node.childCount) node.getChild(i)?.let { stack.add(it) }
         }
-        return sb.toString()
+        lastText = sb.toString()
+        return lastText
     }
 
-    private fun block(pkg: String, kind: String, msg: String? = null) {
+    private fun applyLevels() {
+        scorer.titlesLevel = relax.level("titles")
+        scorer.streamsLevel = relax.level("streams")
+        scorer.mildLevel = relax.level("mild")
+    }
+
+    private fun trackUsage() {
+        val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
+        if (!pm.isInteractive || fgPkg.isEmpty()) return
+        val cats = mutableSetOf<String>()
+        val host = if (fgPkg in browsers) urlText.lowercase().substringAfter("://").substringBefore("/") else ""
+        when {
+            fgPkg.startsWith("tv.twitch") || host.endsWith("twitch.tv") -> cats.add("streams")
+            fgPkg.startsWith("com.google.android.youtube") || host.endsWith("youtube.com") -> {
+                cats.add("titles"); cats.add("mild")
+                if (reelsPkg[fgPkg] == true) cats.add("reels")
+            }
+            SHORT_APPS.any { fgPkg.startsWith(it) } || host.endsWith("tiktok.com") -> { cats.add("titles"); cats.add("reels") }
+            fgPkg.startsWith("com.instagram") || host.endsWith("instagram.com") -> {
+                cats.add("titles")
+                if (reelsPkg[fgPkg] == true) cats.add("reels")
+            }
+        }
+        relax.addUsage(cats)
+    }
+
+    private fun block(pkg: String, kind: String, msg: String? = null, text: String = lastText) {
         hideOverlay()
         lastBlock = SystemClock.uptimeMillis()
         performGlobalAction(GLOBAL_ACTION_BACK)
@@ -387,7 +426,8 @@ class GuardService : AccessibilityService() {
         } catch (ex: PackageManager.NameNotFoundException) {
             pkg
         }
-        stats.add(label, kind)
+        val (cat, w) = if (kind in Rewards.PORN) "heavy" to 1.0 else scorer.explain(kind, text)
+        stats.add(label, kind, cat, w)
     }
 
     override fun onInterrupt() {}

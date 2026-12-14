@@ -11,21 +11,30 @@ class Stats(ctx: Context) {
     private val file = File(ctx.filesDir, "events.tsv")
 
     @Synchronized
-    fun add(source: String, kind: String) {
-        file.appendText("${System.currentTimeMillis()}\t${source.replace('\t', ' ')}\t$kind\n")
+    fun add(source: String, kind: String, cat: String? = null, w: Double = 0.0) {
+        val extra = if (cat != null) "\t$cat\t$w" else ""
+        file.appendText("${System.currentTimeMillis()}\t${source.replace('\t', ' ')}\t$kind$extra\n")
     }
+
+    data class Full(val t: Long, val kind: String, val cat: String?, val w: Double)
+
+    fun eventsFull(): List<Full> = if (file.exists()) file.readLines().mapNotNull {
+        val p = it.split('\t')
+        val t = p[0].toLongOrNull()
+        if (p.size >= 3 && t != null) Full(t, p[2], p.getOrNull(3), p.getOrNull(4)?.toDoubleOrNull() ?: 0.0) else null
+    } else emptyList()
 
     private data class Ev(val t: Long, val source: String, val kind: String)
 
     fun events(): List<Pair<Long, String>> = if (file.exists()) file.readLines().mapNotNull {
         val p = it.split('\t')
-        if (p.size == 3) p[0].toLongOrNull()?.let { t -> t to p[2] } else null
+        if (p.size >= 3) p[0].toLongOrNull()?.let { t -> t to p[2] } else null
     } else emptyList()
 
     fun summary(): String {
         val ev = if (file.exists()) file.readLines().mapNotNull {
             val p = it.split('\t')
-            if (p.size == 3) p[0].toLongOrNull()?.let { t -> Ev(t, p[1], p[2]) } else null
+            if (p.size >= 3) p[0].toLongOrNull()?.let { t -> Ev(t, p[1], p[2]) } else null
         } else emptyList()
         val cal = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)

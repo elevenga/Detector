@@ -41,6 +41,9 @@ class MainActivity : Activity() {
         exempt = Exempt(this)
         channels = Channels(this)
         passes = Passes(this)
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
         box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(40, 60, 40, 60)
@@ -148,7 +151,7 @@ class MainActivity : Activity() {
                     !a11yOn() -> Toast.makeText(this, "Najpierw włącz usługę ułatwień dostępu", Toast.LENGTH_LONG).show()
                     !adminOn() -> Toast.makeText(this, "Najpierw włącz administratora urządzenia", Toast.LENGTH_LONG).show()
                     d < Lock.MIN_DAYS -> Toast.makeText(this, "Minimum ${Lock.MIN_DAYS} dni", Toast.LENGTH_SHORT).show()
-                    else -> { lock.lock(d); passes.start(); render() }
+                    else -> { lock.lock(d); passes.start(); Relax(this).start(); render() }
                 }
             })
         }
@@ -187,6 +190,21 @@ class MainActivity : Activity() {
         } else {
             box.addView(label("Przepustki działają tylko przy włączonej blokadzie. Harmonogram liczony jest od jej włączenia."))
         }
+
+        box.addView(space())
+        box.addView(label("Skarbonka", 20f, "#5FD38D"))
+        val rw = Rewards(this)
+        val loc = java.util.Locale("pl")
+        box.addView(label(String.format(loc, "Uzbierane w poprzednim miesiącu: %.2f zł", rw.previousMonth()), 20f, "#E0A95F"))
+        box.addView(label(String.format(loc, "W tym miesiącu do tej pory: %.2f zł", rw.currentMonth()), 16f))
+        box.addView(label("Za każdy dzień bez porno wpada kwota, która rośnie, im dłużej się trzymasz. Słabszy dzień (ASMR, przepustka) to połowa kwoty. Kwotę z poprzedniego miesiąca przepisz do budżetu przy wypłacie.", 14f, "#8A939D"))
+        box.addView(button("Kopiuj spis za poprzedni miesiąc") {
+            val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("Bastion", rw.report()))
+            rw.collect()
+            ReportNotice.hide(this)
+            Toast.makeText(this, "Skopiowano spis", Toast.LENGTH_SHORT).show()
+        })
 
         box.addView(space())
         box.addView(label("Zablokowane kanały i profile", 20f, "#5FD38D"))

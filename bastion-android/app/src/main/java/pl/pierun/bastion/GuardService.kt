@@ -22,6 +22,8 @@ class GuardService : AccessibilityService() {
     private lateinit var passes: Passes
     private lateinit var usage: Usage
     private lateinit var blockList: BlockList
+    private lateinit var relax: Relax
+    private lateinit var rewards: Rewards
     private val reelsPkg = HashMap<String, Boolean>()
     private var onReels = false
     private var lastReelTick = 0L
@@ -51,9 +53,12 @@ class GuardService : AccessibilityService() {
         override fun run() {
             lock.tick()
             blockList.reload()
+            relax.update()
+            scorer.level = relax.level
             exemptAt.clear()
             activeChannels = channels.activeKeys()
             monitored.clear()
+            if (rewards.shouldNotify()) ReportNotice.show(this@GuardService)
             handler.postDelayed(this, 60_000)
         }
     }
@@ -67,8 +72,12 @@ class GuardService : AccessibilityService() {
         passes = Passes(this)
         usage = Usage(this)
         blockList = BlockList(this)
+        relax = Relax(this)
+        relax.update()
+        rewards = Rewards(this)
         overlay = Overlay(this)
         scorer = Scorer(assets.open("keywords.json").bufferedReader().readText())
+        scorer.level = relax.level
         domains = DomainList(assets.open("domains.txt"))
         browsers = packageManager.queryIntentActivities(
             Intent(Intent.ACTION_VIEW, Uri.parse("http://example.com")), PackageManager.MATCH_ALL
@@ -123,7 +132,7 @@ class GuardService : AccessibilityService() {
                 return
             }
             if (overlayPkg(pkg) && shopPkg[pkg] != true && scorer.asmr(typed)) {
-                block(pkg, "ASMR")
+                block(pkg, "ASMR (wyszukiwanie)")
                 return
             }
         }
@@ -143,8 +152,12 @@ class GuardService : AccessibilityService() {
                 return
             }
             val q = queryOf(urlText)
-            if (q != null && (scorer.check(q) || (!onShop && scorer.asmr(q)))) {
+            if (q != null && scorer.check(q)) {
                 block(pkg, "wyszukiwanie")
+                return
+            }
+            if (q != null && !onShop && scorer.asmr(q)) {
+                block(pkg, "ASMR (wyszukiwanie)")
                 return
             }
         }
@@ -163,7 +176,8 @@ class GuardService : AccessibilityService() {
             return
         }
         when {
-            !overlayPkg(pkg) && (scorer.onlyFans(text) || blockList.match(text)) -> block(pkg, "OnlyFans / zablokowany kanał")
+            !overlayPkg(pkg) && scorer.onlyFans(text) -> block(pkg, "OnlyFans")
+            !overlayPkg(pkg) && blockList.match(text) -> block(pkg, "zablokowany kanał")
             safePkg[pkg] != true && domains.findInText(text) -> block(pkg, "strona z listy")
             scorer.check(text) -> block(pkg, "treść")
         }
@@ -189,6 +203,7 @@ class GuardService : AccessibilityService() {
     }
 
     private fun trackReels(pkg: String): Boolean {
+        if (relax.level >= 5) return false
         val now = SystemClock.uptimeMillis()
         val inReels = SHORT_APPS.any { pkg.startsWith(it) } || reelsPkg[pkg] == true
         if (!inReels) {
@@ -278,9 +293,10 @@ class GuardService : AccessibilityService() {
                 .minByOrNull { it.node.top }
             else -> null
         }
-        if (flagged.any { it.hard && !it.clickable }) {
+        val hardItem = flagged.firstOrNull { it.hard && !it.clickable }
+        if (hardItem != null) {
             hideOverlay()
-            block(pkg, "OnlyFans / zablokowany kanał")
+            block(pkg, if (scorer.onlyFans(hardItem.text)) "OnlyFans" else "zablokowany kanał")
             return true
         }
         if ((reel && pkg.startsWith("com.google.android.youtube") && flagged.isNotEmpty()) || current?.flagged == true) {

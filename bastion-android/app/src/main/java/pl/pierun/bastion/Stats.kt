@@ -17,6 +17,11 @@ class Stats(ctx: Context) {
 
     private data class Ev(val t: Long, val source: String, val kind: String)
 
+    fun events(): List<Pair<Long, String>> = if (file.exists()) file.readLines().mapNotNull {
+        val p = it.split('\t')
+        if (p.size == 3) p[0].toLongOrNull()?.let { t -> t to p[2] } else null
+    } else emptyList()
+
     fun summary(): String {
         val ev = if (file.exists()) file.readLines().mapNotNull {
             val p = it.split('\t')

@@ -20,6 +20,10 @@ class Scorer(json: String) {
     private val twitchViewers = mutableListOf<Regex>()
     private val ofSignals = mutableListOf<Regex>()
     var relaxed = false
+    var level = 0
+    private val titleBroad = mutableListOf<Regex>()
+    private val twitchCore = mutableListOf<Regex>()
+    private val broadPatterns by lazy { titleBroad.map { it.pattern }.toSet() }
     private val shopApps = mutableListOf<String>()
     private val asmrRx = compile("asmr")
     private val asmrFull: Boolean
@@ -40,7 +44,8 @@ class Scorer(json: String) {
         if (tt != null) for (i in 0 until tt.length()) titleTriggers.add(compile(tt.getString(i)))
         val ac = o.optJSONArray("asmr_actions")
         if (ac != null) for (i in 0 until ac.length()) asmrActions.add(compile(ac.getString(i)))
-        for ((key, list) in listOf("twitch_categories" to twitchCategories, "twitch_viewers" to twitchViewers, "of_signals" to ofSignals)) {
+        for ((key, list) in listOf("twitch_categories" to twitchCategories, "twitch_viewers" to twitchViewers, "of_signals" to ofSignals,
+                "title_broad" to titleBroad, "twitch_core" to twitchCore)) {
             val a = o.optJSONArray(key) ?: continue
             for (i in 0 until a.length()) list.add(compile(a.getString(i)))
         }
@@ -80,8 +85,9 @@ class Scorer(json: String) {
     }
 
     fun twitch(text: String): Boolean {
-        if (relaxed) return false
+        if (relaxed || level >= 4) return false
         val n = normalize(text)
+        if (level >= 1) return twitchCore.any { it.containsMatchIn(n) }
         if (twitchRisky.any { it.containsMatchIn(n) }) return true
         return twitchViewers.any { it.containsMatchIn(n) } && twitchCategories.any { it.containsMatchIn(n) }
     }
@@ -120,9 +126,14 @@ class Scorer(json: String) {
         return strong >= 2 && !neg
     }
 
+    private fun titleHit(n: String): Boolean {
+        if (level >= 2) return false
+        return titleTriggers.any { (level == 0 || it.pattern !in broadPatterns) && it.containsMatchIn(n) }
+    }
+
     private fun asmrLine(n: String): Boolean {
-        if (!asmrRx.containsMatchIn(n)) return false
-        if (asmrFull || asmrTriggers.any { it.containsMatchIn(n) }) return true
+        if (level >= 4 || !asmrRx.containsMatchIn(n)) return false
+        if ((asmrFull && level < 3) || asmrTriggers.any { it.containsMatchIn(n) }) return true
         return asmrActions.any { it.containsMatchIn(n) } && asmrContext.any { it.containsMatchIn(n) }
     }
 
@@ -143,7 +154,7 @@ class Scorer(json: String) {
         if (text.trim().length > 200 && safeContext(text)) return false
         val hits = text.lines().count { line ->
             val n = normalize(line)
-            asmrLine(n) || titleTriggers.any { it.containsMatchIn(n) }
+            asmrLine(n) || titleHit(n)
         }
         return hits >= (if (text.trim().length <= 200) 1 else 2)
     }

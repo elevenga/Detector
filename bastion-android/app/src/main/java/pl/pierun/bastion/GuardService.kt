@@ -58,7 +58,8 @@ class GuardService : AccessibilityService() {
             exemptAt.clear()
             activeChannels = channels.activeKeys()
             monitored.clear()
-            if (rewards.shouldNotify()) ReportNotice.show(this@GuardService)
+            val nm = getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager
+            if (nm.areNotificationsEnabled() && rewards.shouldNotify()) ReportNotice.show(this@GuardService)
             handler.postDelayed(this, 60_000)
         }
     }

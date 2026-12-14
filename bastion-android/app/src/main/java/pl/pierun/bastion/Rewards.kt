@@ -126,8 +126,8 @@ class Rewards(ctx: Context) {
         const val BONUS = 0.5
         const val CAP = 5.0
         val PORN = setOf("treść", "strona z listy", "wpisany tekst", "wyszukiwanie", "OnlyFans", "treść (gra)",
-            "treść (sklep)", "treść (kanał z wyjątkiem)")
-        val SOFT = setOf("ASMR", "ASMR (otwarty film)", "ASMR (wyszukiwanie)", "limit rolek", "zablokowany kanał",
+            "treść (kanał z wyjątkiem)")
+        val SOFT = setOf("treść (sklep)", "ASMR", "ASMR (otwarty film)", "ASMR (wyszukiwanie)", "limit rolek", "zablokowany kanał",
             "przepustka użyta", "próba wyłączenia")
     }
 }
